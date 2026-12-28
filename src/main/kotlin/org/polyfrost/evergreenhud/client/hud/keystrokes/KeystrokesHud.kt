@@ -25,6 +25,7 @@ import org.polyfrost.compose.composables.size
 import org.polyfrost.compose.layout.PolyAlign
 import org.polyfrost.compose.mc.McFontQueue
 import org.polyfrost.compose.render.PolyColor
+import org.polyfrost.compose.render.PolyFont
 import org.polyfrost.compose.render.snappedRect
 import org.polyfrost.evergreenhud.client.utils.SCHEMA_CONTENT_SCALE
 import org.polyfrost.evergreenhud.client.utils.SCHEMA_STYLE_CARDS
@@ -141,6 +142,9 @@ class KeystrokesHud : Hud(
     @Switch(title = "Arrows", description = "Use arrows instead of key names.")
     var arrows = false
 
+    @Switch(title = "Sprint & Sneak Labels", description = "Show Sprint and Sneak instead of key names.")
+    var actionLabels = false
+
     @RadioButton(
         title = "Click Counter",
         description = "Show CPS on the mouse keys.",
@@ -193,6 +197,8 @@ class KeystrokesHud : Hud(
 
     private val showClicks: Boolean get() = !isCustom && ROW_MOUSE in rows
 
+    private val showSprintOrSneak: Boolean get() = !isCustom && (ROW_SPRINT in rows || ROW_SNEAK in rows)
+
     @Transient
     private var keys = KeyState()
 
@@ -239,6 +245,9 @@ class KeystrokesHud : Hud(
             addDependency("arrows", null) {
                 if (isCustom) Property.Display.DISABLED else Property.Display.SHOWN
             }
+            addDependency("actionLabels", null) {
+                if (showSprintOrSneak) Property.Display.SHOWN else Property.Display.DISABLED
+            }
             addDependency("cpsMode", null) {
                 if (showClicks) Property.Display.SHOWN else Property.Display.DISABLED
             }
@@ -259,7 +268,7 @@ class KeystrokesHud : Hud(
                 }
             }
             for (option in listOf(
-                "mode", "rows", "arrows", "cpsMode", "keyGap", "spaceH", "spaceLineW", "spaceLineH",
+                "mode", "rows", "arrows", "actionLabels", "cpsMode", "keyGap", "spaceH", "spaceLineW", "spaceLineH",
                 "customBind", "customLabel", "customWidth", "customHeight",
             )) {
                 addCallback(option) {
@@ -451,6 +460,7 @@ class KeystrokesHud : Hud(
         val clickW2 = rowW - gap - clickW
         val spaceKeyH = q(spaceH + padTop + padBottom)
         val useArrows = arrows
+        val useActionLabels = actionLabels
 
         if (isCustom) {
             Key(
@@ -463,28 +473,38 @@ class KeystrokesHud : Hud(
         }
 
         NodeColumn(gap = gap) {
-            for (row in rows) when (row) {
-                ROW_MOVEMENT -> {
+            for (row in resolveKeystrokesRows(rows)) when (row) {
+                KeystrokesRow.MOVEMENT -> {
                     NodeBox(modifier = PolyModifier.size(rowW, keyH)) {
-                        Key(if (useArrows) UP else o.keyUp.label(), keys.forward, keyW, keyH, PolyAlign.Center)
+                        Key(if (useArrows) UP else o.keyUp.label(compact = true), keys.forward, keyW, keyH, PolyAlign.Center)
                     }
                     NodeRow(gap = gap) {
-                        Key(if (useArrows) LEFT else o.keyLeft.label(), keys.left, keyW, keyH)
-                        Key(if (useArrows) DOWN else o.keyDown.label(), keys.back, keyW, keyH)
-                        Key(if (useArrows) RIGHT else o.keyRight.label(), keys.right, keyW, keyH)
+                        Key(if (useArrows) LEFT else o.keyLeft.label(compact = true), keys.left, keyW, keyH)
+                        Key(if (useArrows) DOWN else o.keyDown.label(compact = true), keys.back, keyW, keyH)
+                        Key(if (useArrows) RIGHT else o.keyRight.label(compact = true), keys.right, keyW, keyH)
                     }
                 }
 
-                ROW_SPACEBAR -> SpaceKey(keys.jump, rowW, spaceKeyH)
+                KeystrokesRow.SPACEBAR -> SpaceKey(keys.jump, rowW, spaceKeyH)
 
-                ROW_MOUSE -> NodeRow(gap = gap) {
-                    ClickKey(o.keyAttack.label(), keys.attack, keys.attackCps.intValue, clickW, keyH)
-                    ClickKey(o.keyUse.label(), keys.use, keys.useCps.intValue, clickW2, keyH)
+                KeystrokesRow.MOUSE -> NodeRow(gap = gap) {
+                    ClickKey(o.keyAttack.label(compact = true), keys.attack, keys.attackCps.intValue, clickW, keyH)
+                    ClickKey(o.keyUse.label(compact = true), keys.use, keys.useCps.intValue, clickW2, keyH)
                 }
 
-                ROW_SPRINT -> Key(o.keySprint.label(), keys.sprint, rowW, keyH)
+                KeystrokesRow.SPRINT -> Key(if (useActionLabels) ROW_SPRINT else o.keySprint.label(), keys.sprint, rowW, keyH)
 
-                ROW_SNEAK -> Key(o.keyShift.label(), keys.sneak, rowW, keyH)
+                KeystrokesRow.SNEAK -> Key(if (useActionLabels) ROW_SNEAK else o.keyShift.label(), keys.sneak, rowW, keyH)
+
+                KeystrokesRow.SPRINT_SNEAK -> NodeRow(gap = gap) {
+                    Key(if (useActionLabels) ROW_SPRINT else o.keySprint.label(compact = true), keys.sprint, clickW, keyH)
+                    Key(if (useActionLabels) ROW_SNEAK else o.keyShift.label(compact = true), keys.sneak, clickW2, keyH)
+                }
+
+                KeystrokesRow.SNEAK_SPRINT -> NodeRow(gap = gap) {
+                    Key(if (useActionLabels) ROW_SNEAK else o.keyShift.label(compact = true), keys.sneak, clickW, keyH)
+                    Key(if (useActionLabels) ROW_SPRINT else o.keySprint.label(compact = true), keys.sprint, clickW2, keyH)
+                }
             }
         }
     }
@@ -546,18 +566,26 @@ class KeystrokesHud : Hud(
             KeyBackground(progress.bg.floatValue, w, h)
             val subScale = textScale * CPS_SCALE
             if (font == Font.Minecraft) {
-                val lineH = McFontQueue.measureTextHeight(textScale)
+                val mainText = applyCase(label)
+                val mainW = (McFontQueue.measureTextWidth(mainText, textScale) - textScale).coerceAtLeast(0f)
+                val mainScale = fitLabelScale(textScale, mainW, w)
+                val lineH = McFontQueue.measureTextHeight(mainScale)
                 val lineGap = LINE_GAP * textScale
                 val totalH = if (sub == null) lineH else lineH + lineGap + McFontQueue.measureTextHeight(subScale)
-                val topPad = ((h - totalH) / 2f + textScale).coerceIn(0f, (h - totalH).coerceAtLeast(0f))
-                McLine(label, fg, w, topPad, textScale)
+                val topPad = ((h - totalH) / 2f + mainScale).coerceIn(0f, (h - totalH).coerceAtLeast(0f))
+                McLine(label, fg, w, topPad, mainScale)
                 if (sub != null) McLine(sub, fg, w, topPad + lineH + lineGap, subScale)
-            } else if (sub == null) {
-                KeyText(label, fg, textScale)
             } else {
-                NodeColumn(gap = LINE_GAP * textScale, modifier = PolyModifier.align(PolyAlign.Center)) {
-                    KeyText(label, fg, textScale)
-                    KeyText(sub, fg, subScale)
+                val mainText = applyCase(label)
+                val mainW = PolyFont(getPoppinsFontName(), FONT * textScale).measureTextWidth(mainText)
+                val mainScale = fitLabelScale(textScale, mainW, w)
+                if (sub == null) {
+                    KeyText(label, fg, mainScale)
+                } else {
+                    NodeColumn(gap = LINE_GAP * textScale, modifier = PolyModifier.align(PolyAlign.Center)) {
+                        KeyText(label, fg, mainScale)
+                        KeyText(sub, fg, subScale)
+                    }
                 }
             }
         }
@@ -614,7 +642,7 @@ class KeystrokesHud : Hud(
         }
     }
 
-    private fun KeyMapping.label(): String {
+    private fun KeyMapping.label(compact: Boolean = false): String {
         when {
             matchesMouseButton(InputConstants.MOUSE_BUTTON_LEFT) -> return "LMB"
             matchesMouseButton(InputConstants.MOUSE_BUTTON_RIGHT) -> return "RMB"
@@ -624,7 +652,7 @@ class KeystrokesHud : Hud(
             if (matchesKeyCode(code)) return arrowLabel(code) ?: break
         }
         //~ if = 1.8.9 'translatedKeyMessage.string' -> 'KeyCodes.fromLegacy(keyCode).displayName.string'
-        return translatedKeyMessage.string
+        return formatKeyLabel(translatedKeyMessage.string, compact)
     }
 
     private fun arrowLabel(code: Int): String? = when (code) {
@@ -709,4 +737,58 @@ object LocalJump {
     fun onJump(entity: Any) {
         if (entity === mc.player) lastNanos = System.nanoTime()
     }
+}
+
+internal enum class KeystrokesRow {
+    MOVEMENT,
+    SPACEBAR,
+    MOUSE,
+    SPRINT,
+    SNEAK,
+    SPRINT_SNEAK,
+    SNEAK_SPRINT,
+}
+
+internal fun resolveKeystrokesRows(rows: Array<String>): List<KeystrokesRow> {
+    val pairSprintSneak = ROW_SPRINT in rows && ROW_SNEAK in rows
+    var pairedEmitted = false
+    val resolved = ArrayList<KeystrokesRow>(rows.size)
+    for (row in rows) {
+        when (row) {
+            ROW_MOVEMENT -> resolved += KeystrokesRow.MOVEMENT
+            ROW_SPACEBAR -> resolved += KeystrokesRow.SPACEBAR
+            ROW_MOUSE -> resolved += KeystrokesRow.MOUSE
+            ROW_SPRINT -> if (!pairSprintSneak) {
+                resolved += KeystrokesRow.SPRINT
+            } else if (!pairedEmitted) {
+                resolved += KeystrokesRow.SPRINT_SNEAK
+                pairedEmitted = true
+            }
+            ROW_SNEAK -> if (!pairSprintSneak) {
+                resolved += KeystrokesRow.SNEAK
+            } else if (!pairedEmitted) {
+                resolved += KeystrokesRow.SNEAK_SPRINT
+                pairedEmitted = true
+            }
+        }
+    }
+    return resolved
+}
+
+private const val LABEL_FIT_MARGIN = 2f
+
+internal fun fitLabelScale(baseScale: Float, measuredWidth: Float, boxWidth: Float): Float {
+    val maxWidth = (boxWidth - LABEL_FIT_MARGIN).coerceAtLeast(1f)
+    return if (measuredWidth > maxWidth) baseScale * (maxWidth / measuredWidth) else baseScale
+}
+
+internal fun formatKeyLabel(raw: String, compact: Boolean): String = when (raw.trim().lowercase()) {
+    "left control", "right control", "lcontrol", "rcontrol", "control", "ctrl" -> if (compact) "CTRL" else "Control"
+    "left shift", "right shift", "lshift", "rshift", "shift" -> if (compact) "SHFT" else "Shift"
+    "left alt", "right alt", "lmenu", "rmenu", "alt" -> if (compact) "ALT" else "Alt"
+    "left super", "right super", "left meta", "right meta", "left win", "right win", "lmeta", "rmeta" -> if (compact) "META" else "Super"
+    "caps lock", "capital" -> if (compact) "CAPS" else "Caps Lock"
+    "tab" -> if (compact) "TAB" else "Tab"
+    "space" -> if (compact) "SPC" else "Space"
+    else -> raw
 }
